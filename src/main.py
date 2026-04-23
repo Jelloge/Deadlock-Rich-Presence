@@ -37,7 +37,7 @@ logging.basicConfig(
     ],
 )
 logger = logging.getLogger("deadlock-rpc")
-SCRIPT_DIR = BUNDLE_DIR
+SCRIPT_DIR = EXE_DIR
 
 DEADLOCK_APP_ID = "1422450"
 
