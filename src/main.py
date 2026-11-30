@@ -1,6 +1,7 @@
 from __future__ import annotations
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 import platform
 import re
@@ -16,6 +17,7 @@ from condebug import launch as launch_deadlock
 from presence import DiscordRPC
 from systray import create_tray_icon
 from hero_data import HeroDataStore
+from active_match import ActiveMatchPoller, detect_steam_account_id
 from updater import check_and_prompt as check_for_updates
 
 _FROZEN = getattr(sys, "_MEIPASS", None)
@@ -33,7 +35,12 @@ logging.basicConfig(
     datefmt="%H:%M:%S",
     handlers=[
         logging.StreamHandler(sys.stdout),
-        logging.FileHandler(LOG_DIR / "deadlock_rpc.log", encoding="utf-8"),
+        RotatingFileHandler(
+            LOG_DIR / "deadlock_rpc.log",
+            maxBytes=2 * 1024 * 1024,
+            backupCount=2,
+            encoding="utf-8",
+        ),
     ],
 )
 logger = logging.getLogger("deadlock-rpc")
@@ -142,7 +149,9 @@ def find_deadlock_path(config: dict) -> Path | None:
 
     # Prefer paths with the actual game executable
     exe_candidates = [
+        Path("game") / "bin" / "win64" / "deadlock.exe",
         Path("game") / "bin" / "win64" / "project8.exe",
+        Path("game") / "bin" / "linuxsteamrt64" / "deadlock",
         Path("game") / "bin" / "linuxsteamrt64" / "project8",  # future native build
     ]
     for c in candidates:
@@ -165,7 +174,12 @@ class DeadlockRPC:
 
         # Load hero data from API (or cache)
         exe_dir = EXE_DIR
-        self._hero_store = HeroDataStore(cache_dir=exe_dir / "cache")
+        self._hero_store = HeroDataStore(
+            cache_dir=exe_dir / "cache",
+            api_urls=self.config.get("hero_api_urls"),
+            image_mode=self.config.get("hero_image_mode", "url"),
+            on_refresh=self._on_heroes_refreshed,
+        )
         self._hero_store.load()
         set_hero_store(self._hero_store)
 
@@ -187,15 +201,22 @@ class DeadlockRPC:
 
         self.watcher: LogWatcher | None = None
         self.watcher_thread: threading.Thread | None = None
+        self.active_match_poller: ActiveMatchPoller | None = None
+        self.active_match_thread: threading.Thread | None = None
+        self._steam_account_id: int | None = detect_steam_account_id(
+            self.config.get("steam_account_id")
+        )
+        if self._steam_account_id:
+            logger.info("Detected Steam account ID: %d", self._steam_account_id)
 
     def start(self) -> None:
         self.running = True
 
         logger.info("Connecting to Discord...")
-        if not self.rpc.connect():
-            logger.error("Could not connect to Discord. Is Discord running?")
-            sys.exit(1)
-        logger.info("✓ Connected to Discord")
+        if self.rpc.connect():
+            logger.info("Connected to Discord")
+        else:
+            logger.warning("Discord not running yet — will auto-connect when Discord starts.")
 
         if not self.console_log_path:
             logger.error("No console log path. Cannot continue.")
@@ -221,6 +242,27 @@ class DeadlockRPC:
         )
         self.watcher_thread.start()
 
+        # API fallback poller (activates automatically when console.log is unavailable)
+        if self.config.get("active_match_fallback", True):
+            self.active_match_poller = ActiveMatchPoller(
+                state=self.state,
+                hero_store=self._hero_store,
+                has_active_log=lambda: bool(self.watcher and self.watcher.has_active_log),
+                account_id_provider=self._resolve_account_id,
+                on_state_change=self._on_state_change,
+                api_url=self.config.get(
+                    "active_match_api_url",
+                    "https://api.deadlock-api.com/v1/matches/active",
+                ),
+                poll_interval=self.config.get("active_match_poll_interval_seconds", 20),
+            )
+            self.active_match_thread = threading.Thread(
+                target=self.active_match_poller.start,
+                daemon=True,
+                name="active-match-fallback",
+            )
+            self.active_match_thread.start()
+
         # periodic RPC refresh
         update_interval = self.config.get("update_interval_seconds", 5)
         refresh_thread = threading.Thread(
@@ -240,12 +282,34 @@ class DeadlockRPC:
                 logger.error("Refresh error: %s", e)
             time.sleep(interval)
 
+    def _resolve_account_id(self) -> int | None:
+        """Return Steam3 account_id from LogWatcher, startup detection, or live Steam lookup."""
+        if self.watcher and self.watcher.local_account_id:
+            self._steam_account_id = self.watcher.local_account_id
+            return self._steam_account_id
+        if not self._steam_account_id:
+            self._steam_account_id = detect_steam_account_id(self.config.get("steam_account_id"))
+        return self._steam_account_id
+
     def stop(self) -> None:
         self.running = False
+        if self.active_match_poller:
+            self.active_match_poller.stop()
         if self.watcher:
             self.watcher.stop()
         self.rpc.disconnect()
         logger.info("Stopped.")
+
+    def refresh_heroes(self) -> bool:
+        """Manually refresh hero metadata from the API (e.g. from the tray menu)."""
+        return self._hero_store.refresh()
+
+    def _on_heroes_refreshed(self) -> None:
+        """Re-resolve active hero and push updated Discord presence after an API refresh."""
+        if self.state.hero_key:
+            self.state.hero_key = self.state.normalize_hero_key(self.state.hero_key)
+        if self.running:
+            self.rpc.update(self.state)
 
     def _on_state_change(self, state: GameState) -> None:
         hero = state.hero_display_name or "—"
@@ -256,18 +320,41 @@ class DeadlockRPC:
         )
         self.rpc.update(state)
 
+def resolve_config_path(raw_path: str, exe_dir: Path = EXE_DIR, bundle_dir: Path = BUNDLE_DIR) -> Path:
+    """
+    Resolve a config path, preferring the user-editable file next to the
+    executable (`exe_dir`) before falling back to the bundled copy (`bundle_dir`).
+    """
+    p = Path(raw_path)
+    if p.is_absolute():
+        return p
+    external = exe_dir / p
+    if external.exists():
+        return external
+    return bundle_dir / p
+
+
+def _is_deadlock_running(process_names: list[str]) -> bool:
+    """Quick pre-launch check so we don't trigger a redundant Steam popup."""
+    probe = LogWatcher(
+        log_path=Path("."),
+        state=GameState(),
+        patterns={},
+        hideout_maps=[],
+        process_names=process_names,
+    )
+    return probe.is_game_running()
+
+
 def main():
-    config_path = sys.argv[1] if len(sys.argv) > 1 else "config.json"
+    raw_config = sys.argv[1] if len(sys.argv) > 1 else "config.json"
+    config_path = resolve_config_path(raw_config)
 
-    # Resolve relative to script directory
-    if not Path(config_path).is_absolute():
-        config_path = str(SCRIPT_DIR / config_path)
-
-    if not Path(config_path).exists():
+    if not config_path.exists():
         logger.error("Config not found: %s", config_path)
         sys.exit(1)
 
-    with open(config_path) as f:
+    with open(config_path, encoding="utf-8") as f:
         cfg = json.load(f)
     if cfg.get("discord_application_id", "").startswith("YOUR_"):
         logger.error("Set your Discord Application ID in config.json")
@@ -282,10 +369,14 @@ def main():
     except Exception as e:
         logger.debug("Update check error: %s", e)
 
-    # Launch Deadlock with -condebug (disable in config if you manage your own launch options)
+    # Launch Deadlock with -condebug (skip if already running or disabled in config)
     if cfg.get("launch_game", True):
-        logger.info("Launching Deadlock via Steam with -condebug...")
-        launch_deadlock()
+        proc_names = cfg.get("process_names", ["deadlock.exe", "project8.exe"])
+        if _is_deadlock_running(proc_names):
+            logger.info("Deadlock is already running — skipping Steam launch.")
+        else:
+            logger.info("Launching Deadlock via Steam with -condebug...")
+            launch_deadlock()
     else:
         logger.info("launch_game is disabled — make sure -condebug is in your Steam launch options.")
 

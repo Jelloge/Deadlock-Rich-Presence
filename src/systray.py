@@ -59,6 +59,17 @@ def create_tray_icon(app):
             else:
                 os.system(f'xdg-open "{log_file}"')
 
+    def on_refresh_heroes(icon, item):
+        """Force a refresh of hero metadata from the Deadlock API."""
+        def _run():
+            ok = app.refresh_heroes()
+            msg = "Hero data refreshed from Deadlock API." if ok else "Could not reach Deadlock API (using cached/fallback data)."
+            try:
+                icon.notify(msg, "Deadlock RPC")
+            except Exception:
+                logger.info(msg)
+        threading.Thread(target=_run, daemon=True, name="tray-hero-refresh").start()
+
     def on_quit(icon, item):
         """Quit the application."""
         logger.info("Quit requested from tray")
@@ -70,6 +81,7 @@ def create_tray_icon(app):
         pystray.MenuItem("Deadlock RPC", None, enabled=False),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Show Status", on_status),
+        pystray.MenuItem("Refresh Hero Data", on_refresh_heroes),
         pystray.MenuItem("Open Log", on_open_log),
         pystray.Menu.SEPARATOR,
         pystray.MenuItem("Quit", on_quit),

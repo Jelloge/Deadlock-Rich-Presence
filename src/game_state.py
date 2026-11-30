@@ -106,7 +106,7 @@ class GameState:
 
     @property
     def hero_asset_name(self) -> str | None:
-        """Discord asset key for the current hero."""
+        """Discord image (dynamic HTTPS portrait URL or named asset key) for the current hero."""
         if self.hero_key is None:
             return None
 
@@ -117,7 +117,7 @@ class GameState:
             return "hero_werewolf_wolf"
 
         if _hero_store:
-            return _hero_store.asset_key(key)
+            return _hero_store.discord_image(key)
         return f"hero_{key}"
 
     @property
@@ -180,25 +180,45 @@ class GameState:
         self.match_start_time = None
         self.game_state_id = 6
 
-    def set_hero(self, hero_key: str) -> None:
-        normalized = hero_key.lower().replace("hero_", "")
+    def normalize_hero_key(self, hero_key: str) -> str:
+        """
+        Normalize a hero codename or VMDL folder name to its canonical codename.
+        Handles:
+          - "hero_" prefix stripping
+          - VMDL folder / display-name aliases (e.g. "abrams" -> "atlas")
+          - Skin/variant suffix stripping (e.g. "mirage_v2" -> "mirage",
+            "gigawatt_prisoner" -> "gigawatt")
+        """
+        normalized = hero_key.strip().lower().removeprefix("hero_")
+        if not normalized:
+            return normalized
 
-        # Strip skin/variant suffixes from VMDL folder names
-        # e.g. "mirage_v2" -> "mirage", "gigawatt_prisoner" -> "gigawatt"
-        # Try the store first, then brute-force strip suffixes.
-        if _hero_store and not _hero_store.get(normalized):
+        if _hero_store:
+            canonical = _hero_store.resolve_codename(normalized)
+            if canonical:
+                return canonical
+
             parts = normalized.split("_")
             for i in range(len(parts) - 1, 0, -1):
                 candidate = "_".join(parts[:i])
-                if _hero_store.get(candidate):
-                    normalized = candidate
-                    break
-        elif not _hero_store:
-            # No store — just strip known numeric/variant suffixes blindly
+                canonical = _hero_store.resolve_codename(candidate)
+                if canonical:
+                    return canonical
+        else:
+            # No store — strip trailing variant suffix if present
             parts = normalized.split("_")
-            for i in range(len(parts) - 1, 0, -1):
-                normalized = "_".join(parts[:i])
-                break
+            if len(parts) > 1:
+                return "_".join(parts[:-1])
+
+        return normalized
+
+    def set_hero(self, hero_key: str) -> None:
+        normalized = self.normalize_hero_key(hero_key)
+        if not normalized:
+            return
+
+        if _hero_store and _hero_store.get(normalized) is None:
+            _hero_store.refresh_if_unknown(normalized)
 
         if normalized != self.hero_key:
             self.hero_key = normalized

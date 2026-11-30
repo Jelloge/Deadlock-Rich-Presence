@@ -61,6 +61,16 @@ class LogWatcher:
         self._local_account_id: int | None = None
         self._party_id: int | None = None
         self._party_members: set[int] = set()
+        self._last_matched_proc: str | None = None
+
+    @property
+    def has_active_log(self) -> bool:
+        """True when console.log exists and is open for tailing."""
+        return self._file_handle is not None and self.log_path.exists()
+
+    @property
+    def local_account_id(self) -> int | None:
+        return self._local_account_id
 
     def is_game_running(self) -> bool:
         """Check if Deadlock is running via tasklist (Windows) or pgrep (Linux/Mac)."""
@@ -85,7 +95,12 @@ class LogWatcher:
             except OSError:
                 return False
 
-        for proc_name in self.process_names:
+        ordered_procs = list(self.process_names)
+        if self._last_matched_proc in ordered_procs:
+            ordered_procs.remove(self._last_matched_proc)
+            ordered_procs.insert(0, self._last_matched_proc)
+
+        for proc_name in ordered_procs:
             try:
                 result = subprocess.run(
                     ["tasklist", "/FI", f"IMAGENAME eq {proc_name}", "/NH"],
@@ -95,6 +110,7 @@ class LogWatcher:
                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
                 )
                 if proc_name.lower() in result.stdout.lower():
+                    self._last_matched_proc = proc_name
                     return True
             except Exception:
                 continue
@@ -268,7 +284,7 @@ class LogWatcher:
         self._hero_window_open = True
 
     def _apply_hero_signal(self, hero_key: str) -> None:
-        hero_norm = hero_key.lower().replace("hero_", "")
+        hero_norm = self.state.normalize_hero_key(hero_key)
 
         if self.state.phase == GamePhase.SPECTATING:
             return
