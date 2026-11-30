@@ -5,7 +5,7 @@
 
     "console_log_relative_path": "game/citadel/console.log",
 
-    "process_names": ["project8.exe", "deadlock.exe", "project8"],
+    "process_names": ["deadlock.exe", "project8.exe", "deadlock", "project8"],
 
     "update_interval_seconds": 15,
 
@@ -16,6 +16,17 @@
         "logo_text": "Deadlock",
         "queue_icon": "deadlock_logo"
     },
+
+    "hero_api_urls": [
+        "https://api.deadlock-api.com/v1/assets/heroes?language=english"
+    ],
+
+    "hero_image_mode": "url",
+
+    "active_match_fallback": true,
+    "active_match_api_url": "https://api.deadlock-api.com/v1/matches/active",
+    "active_match_poll_interval_seconds": 20,
+    "steam_account_id": "",
 
     "log_patterns": {
         "change_game_state":    "ChangeGameState:\\s+(\\w+)\\s+\\((\\d+)\\)",
@@ -32,7 +43,7 @@
         "mm_stop":              "\\[GCClient\\] Send msg 9012 \\(k_EMsgClientToGCStopMatchmaking\\)",
         "host_activate":        "\\[HostStateManager\\] Host activate:.*\\(([^)]+)\\)",
         "loaded_hero":          "\\[Server\\] Loaded hero \\d+/(hero_\\w+)",
-        "client_hero_vmdl":     "VMDL Camera Pose Success!.*models/heroes(?:_wip|_staging)?/(\\w+)/",
+        "client_hero_vmdl":     "VMDL Camera Pose Success!.*models/heroes(?:_[a-z0-9]+)?/(\\w+)/",
         "bot_init":             "Initializing bot for player slot \\d+:\\s+(k_ECitadelBotDifficulty_\\w+)",
         "player_info":          "\\[Client\\] Players:\\s+(\\d+)\\s+\\((\\d+) bots\\)\\s+/\\s+(\\d+) humans",
         "map_info":             "\\[Client\\] Map:\\s+\"([^\"]+)\"",

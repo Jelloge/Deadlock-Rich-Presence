@@ -34,6 +34,9 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller
 
+      - name: Run tests
+        run: python -m unittest discover -s tests -v
+
       - name: Build
         run: python build.py
 

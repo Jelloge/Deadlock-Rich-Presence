@@ -28,5 +28,6 @@ desktop.ini
 
 #App runtime
 .deadlock-rpc/
+src/cache/
 *.log
 *.lock

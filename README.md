@@ -89,7 +89,6 @@ Your antivirus MAY flag this application as malware. This is a known issue w/ ex
 
 ## Future Changes
 
-- Upload new unreleased hero assets to the Discord app (names work via API, but images still require manual Dev Portal uploads)
 - Localization
 
 ## Known Bugs
